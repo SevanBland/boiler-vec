@@ -1,6 +1,7 @@
 """Fault injection: kill a writer with SIGKILL, or cut its WAL short, then recover."""
 
 import random
+import sys
 
 import pytest
 
@@ -8,10 +9,14 @@ from boilervec import Index
 from boilervec.index import SNAPSHOT_FILE, WAL_FILE
 from tests.helpers import assert_recovered, items, run_writer_then_kill
 
+# SIGKILL only exists on macOS and Linux.
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="needs SIGKILL")
+
 DIM = 16
 
 
 @pytest.mark.parametrize("seed", range(4))
+@posix_only
 def test_sigkill_never_loses_acknowledged_writes(tmp_path, seed):
     rng = random.Random(seed)
     acked = 0

@@ -21,7 +21,7 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
-from app.embed import Embedder, OpenAIEmbedder
+from app.embed import Embedder, default_embedder
 from app.schemas import (
     CompactResponse,
     CourseHit,
@@ -32,7 +32,10 @@ from app.schemas import (
 )
 from boilervec import Index, Item
 
-DEFAULT_INDEX_DIR = "data/index"
+# Each embedder gets its own folder under this root (data/index/openai,
+# data/index/local), because their vectors have different sizes and can't
+# share one index.
+DEFAULT_INDEX_ROOT = "data/index"
 DEFAULT_SEARCH_LIMIT = "30/minute"
 # The HNSW beam width for live searches. At 4,815 courses, 64 finds the true
 # top results almost every time and still answers in about a millisecond.
@@ -54,7 +57,7 @@ class SearchService:
         self.embedder = embedder
         self.lock = threading.Lock()
         # Popular queries ("computer science", "psychology") repeat often, and
-        # each embedding is a paid network call, so cache recent ones.
+        # with OpenAI each embedding is a paid network call, so cache them.
         self.embed_query = lru_cache(maxsize=2048)(self._embed_query)
 
     def _embed_query(self, text: str) -> NDArray[np.float32]:
@@ -69,9 +72,7 @@ def create_app(
     search_limit: str | None = None,
 ) -> FastAPI:
     """Build the app. Arguments override environment settings (used by tests)."""
-    index_dir = Path(
-        index_dir or os.environ.get("BOILERVEC_INDEX_DIR", DEFAULT_INDEX_DIR)
-    )
+    index_dir = index_dir or os.environ.get("BOILERVEC_INDEX_DIR")
     search_limit = search_limit or os.environ.get(
         "BOILERVEC_SEARCH_LIMIT", DEFAULT_SEARCH_LIMIT
     )
@@ -79,8 +80,10 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        model = embedder or OpenAIEmbedder()
-        services["search"] = SearchService(Index(index_dir, model.dim, "cosine"), model)
+        model = embedder or default_embedder()
+        path = Path(index_dir) if index_dir else Path(DEFAULT_INDEX_ROOT) / model.name
+        log.info("using the %s embedder and the index in %s", model.name, path)
+        services["search"] = SearchService(Index(path, model.dim, "cosine"), model)
         yield
         service = services.pop("search")
         with service.lock:
@@ -104,7 +107,10 @@ def create_app(
 
     @app.get("/api/health")
     def health() -> Health:
-        return Health(status="ok", courses=len(services["search"].index))
+        service = services["search"]
+        return Health(
+            status="ok", courses=len(service.index), embedder=service.embedder.name
+        )
 
     @app.get("/api/search")
     @limiter.limit(search_limit)

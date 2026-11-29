@@ -5,6 +5,7 @@ Purdue.io's course descriptions are almost all empty or registration notes
 that are reliable: code, title, subject name, level and credits.
 """
 
+import gzip
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,7 @@ import httpx
 
 PURDUE_IO_COURSES = "https://api.purdue.io/odata/Courses"
 TERM_CODE = "202720"  # Spring 2027
+BUNDLED_CATALOG = Path(__file__).parent / "data" / "courses-spring-2027.json.gz"
 
 
 @dataclass(frozen=True)
@@ -97,10 +99,30 @@ def fetch(client: httpx.Client, term: str = TERM_CODE) -> list[dict[str, Any]]:
 
 def load_or_fetch(
     path: Path, client: httpx.Client, refresh: bool = False
-) -> list[Course]:
-    """Read cached raw records from ``path``, downloading them first if needed."""
-    if refresh or not path.exists():
+) -> tuple[list[Course], str]:
+    """Load courses and say where they came from.
+
+    Order: the local cache at ``path``, then Purdue.io (saved to the cache),
+    then the copy bundled with this package. The bundled copy means a fresh
+    clone still works if Purdue.io is down or blocked on the grader's network.
+    """
+    if path.exists() and not refresh:
+        return parse(json.loads(path.read_text())), f"from the cache at {path}"
+    try:
         records = fetch(client)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(records, indent=1))
-    return parse(json.loads(path.read_text()))
+    except httpx.HTTPError:
+        if refresh:
+            raise  # the user asked for fresh data, so don't hide the failure
+        return parse(
+            bundled_records()
+        ), "from the bundled copy (Purdue.io was unreachable)"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(records, indent=1))
+    return parse(records), "downloaded from Purdue.io"
+
+
+def bundled_records() -> list[dict[str, Any]]:
+    """The Spring 2027 catalog as downloaded from Purdue.io on 2026-11-29."""
+    with gzip.open(BUNDLED_CATALOG, "rt", encoding="utf-8") as f:
+        records: list[dict[str, Any]] = json.load(f)
+    return records

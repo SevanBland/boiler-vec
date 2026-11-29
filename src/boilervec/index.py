@@ -10,8 +10,8 @@ covers every logged change, then empties the log. It runs automatically when
 the log passes ``compact_wal_bytes`` and can be called directly.
 """
 
-import fcntl
 import json
+import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -58,6 +58,19 @@ class UpsertResult:
     inserted: int = 0
     updated: int = 0
     unchanged: int = 0
+
+
+if sys.platform == "win32":
+    import msvcrt
+
+    def _try_lock(file: TextIO) -> None:
+        msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)  # raises if already locked
+
+else:
+    import fcntl
+
+    def _try_lock(file: TextIO) -> None:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises if already locked
 
 
 def _encode_meta(meta: Meta | None) -> bytes:
@@ -127,8 +140,8 @@ class Index:
         # until close().
         lock = open(self.path / LOCK_FILE, "w")
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
+            _try_lock(lock)
+        except OSError as exc:
             lock.close()
             msg = f"{self.path} is already open in another process"
             raise RuntimeError(msg) from exc

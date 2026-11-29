@@ -52,3 +52,4 @@ class CompactResponse(BaseModel):
 class Health(BaseModel):
     status: str
     courses: int
+    embedder: str  # lets ingest embed with the same model the server searches with

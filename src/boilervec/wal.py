@@ -14,6 +14,7 @@ the last good record, so new appends never follow garbage.
 
 import os
 import struct
+import sys
 import zlib
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -132,6 +133,8 @@ def scan(data: bytes) -> tuple[list[WalRecord], int]:
 
 def fsync_dir(path: Path) -> None:
     """Make a rename or file creation inside ``path`` durable."""
+    if sys.platform == "win32":
+        return  # Windows can't open a directory as a file, so there is nothing to sync
     fd = os.open(path, os.O_RDONLY)
     try:
         os.fsync(fd)

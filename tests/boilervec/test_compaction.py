@@ -1,10 +1,16 @@
 """WAL compaction: fold the log into a snapshot, then empty it, crash-safely."""
 
 import random
+import sys
+
+import pytest
 
 from boilervec import HNSWIndex, Index
 from boilervec.index import SNAPSHOT_FILE, WAL_FILE
 from tests.helpers import assert_recovered, items, run_writer_then_kill, vector
+
+# SIGKILL only exists on macOS and Linux.
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="needs SIGKILL")
 
 DIM = 8
 
@@ -57,6 +63,7 @@ def test_compacted_index_matches_a_fresh_build(tmp_path):
         assert index.graph.links == reference.links
 
 
+@posix_only
 def test_sigkill_during_frequent_compactions_loses_nothing(tmp_path):
     rng = random.Random(42)
     acked = 0

@@ -20,7 +20,11 @@ def client(tmp_path):
 
 
 def test_health_counts_courses(client):
-    assert client.get("/api/health").json() == {"status": "ok", "courses": 12}
+    assert client.get("/api/health").json() == {
+        "status": "ok",
+        "courses": 12,
+        "embedder": "fake",
+    }
 
 
 def test_search_finds_the_matching_course(client):

@@ -1,4 +1,5 @@
 import httpx
+import pytest
 
 from app.courses import Course, fetch, load_or_fetch, parse
 from tests.app_helpers import COURSE_FIXTURE, fixture_records
@@ -60,4 +61,24 @@ def test_load_or_fetch_uses_the_cache(tmp_path):
         raise AssertionError("should not download when the cache exists")
 
     with httpx.Client(transport=httpx.MockTransport(fail)) as client:
-        assert len(load_or_fetch(cache, client)) == 12
+        courses, source = load_or_fetch(cache, client)
+    assert len(courses) == 12
+    assert source.startswith("from the cache")
+
+
+def unreachable(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("no network", request=request)
+
+
+def test_falls_back_to_the_bundled_catalog_when_purdue_io_is_down(tmp_path):
+    with httpx.Client(transport=httpx.MockTransport(unreachable)) as client:
+        courses, source = load_or_fetch(tmp_path / "courses.json", client)
+    assert len(courses) == 4815
+    assert "bundled" in source
+    assert not (tmp_path / "courses.json").exists()  # the next run retries Purdue.io
+
+
+def test_refresh_reports_a_purdue_io_failure(tmp_path):
+    with httpx.Client(transport=httpx.MockTransport(unreachable)) as client:
+        with pytest.raises(httpx.ConnectError):
+            load_or_fetch(tmp_path / "courses.json", client, refresh=True)

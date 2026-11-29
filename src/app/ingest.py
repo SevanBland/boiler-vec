@@ -21,7 +21,7 @@ from pathlib import Path
 import httpx
 
 from app.courses import Course, load_or_fetch
-from app.embed import Embedder, OpenAIEmbedder
+from app.embed import Embedder, LocalEmbedder, OpenAIEmbedder
 from app.schemas import MAX_UPSERT_ITEMS
 
 
@@ -59,27 +59,44 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--refresh", action="store_true")
     args = parser.parse_args(argv)
 
-    try:
-        with httpx.Client() as purdue:
-            courses = load_or_fetch(args.courses, purdue, refresh=args.refresh)
-    except httpx.HTTPError as exc:
-        sys.exit(f"Could not download courses from Purdue.io ({exc}). Try again.")
-    print(f"Loaded {len(courses)} Spring 2027 courses")
-
-    try:
-        with httpx.Client(base_url=args.api, timeout=120) as api:
-            totals = ingest(courses, OpenAIEmbedder(), api.post)
-    except httpx.ConnectError:
-        sys.exit(
-            f"Could not reach the BoilerVec API at {args.api}. Start it first:\n"
-            "  uv run uvicorn --factory app.main:create_app"
-        )
-    except httpx.HTTPStatusError as exc:
-        sys.exit(f"The API rejected a request: {exc.response.text}")
+    with httpx.Client(base_url=args.api, timeout=120) as api:
+        # Ask the server first: it fails fast if the API isn't running, and the
+        # vectors must come from the same model the server searches with.
+        embedder = _matching_embedder(api, args.api)
+        try:
+            with httpx.Client() as purdue:
+                courses, source = load_or_fetch(args.courses, purdue, args.refresh)
+        except httpx.HTTPError as exc:
+            sys.exit(f"Could not download courses from Purdue.io ({exc}). Try again.")
+        print(f"Loaded {len(courses)} Spring 2027 courses {source}")
+        print(f"Embedding with the {embedder.name} model and upserting...")
+        try:
+            totals = ingest(courses, embedder, api.post)
+        except httpx.HTTPStatusError as exc:
+            sys.exit(f"The API rejected a request: {exc.response.text}")
     print(
         f"Done: {totals['inserted']} inserted, {totals['updated']} updated, "
         f"{totals['unchanged']} unchanged"
     )
+
+
+def _matching_embedder(api: httpx.Client, url: str) -> Embedder:
+    try:
+        health = api.get("/api/health")
+        health.raise_for_status()
+    except httpx.HTTPError:
+        sys.exit(
+            f"Could not reach the BoilerVec API at {url}. Start it first:\n"
+            "  uv run uvicorn --factory app.main:create_app"
+        )
+    name = health.json()["embedder"]
+    embedders: dict[str, type[OpenAIEmbedder] | type[LocalEmbedder]] = {
+        "openai": OpenAIEmbedder,
+        "local": LocalEmbedder,
+    }
+    if name not in embedders:
+        sys.exit(f"The API uses the {name!r} embedder, which ingest can't match.")
+    return embedders[name]()
 
 
 if __name__ == "__main__":
