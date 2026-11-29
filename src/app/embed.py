@@ -87,6 +87,10 @@ class LocalEmbedder:
 
     def embed(self, texts: Sequence[str]) -> NDArray[np.float32]:
         if self._model is None:
+            # The model is public, so no Hugging Face token is needed. Without
+            # this, the first download prints an "unauthenticated requests"
+            # notice that looks like an error. Must be set before the import.
+            os.environ.setdefault("HF_HUB_VERBOSITY", "error")
             from model2vec import StaticModel  # heavy import, only when needed
 
             self._model = StaticModel.from_pretrained(LOCAL_MODEL)
