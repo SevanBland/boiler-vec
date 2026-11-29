@@ -1,0 +1,31 @@
+# Caddy gets and renews HTTPS certificates for every name in SITE_ADDRESS.
+{$SITE_ADDRESS:localhost} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# Only search and health are public. Upserts and snapshots stay reachable
+	# from inside the server only.
+	@public path /api/search /api/health
+	handle @public {
+		reverse_proxy api:8000
+	}
+
+	handle /api/* {
+		respond "Not found" 404
+	}
+
+	handle {
+		@assets path /assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

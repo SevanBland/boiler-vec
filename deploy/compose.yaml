@@ -1,0 +1,42 @@
+# Run from the repository root:
+#   docker compose -f deploy/compose.yaml up -d --build
+# Needs a .env file at the repository root with OPENAI_API_KEY.
+name: boilervec
+
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+    env_file: ../.env
+    environment:
+      BOILERVEC_INDEX_DIR: /data/index
+      BOILERVEC_SEARCH_LIMIT: 30/minute
+    volumes:
+      - boilervec-data:/data
+    expose:
+      - "8000"
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.web
+    environment:
+      # The Azure name is a fallback that works even without the custom domain.
+      SITE_ADDRESS: ${SITE_ADDRESS:-boilervec.dev, www.boilervec.dev, boilervec.canadacentral.cloudapp.azure.com}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  boilervec-data:
+  caddy-data:
+  caddy-config:
