@@ -24,6 +24,11 @@ build-backend = "uv_build"
 module-name = ["boilervec", "app"]
 
 [dependency-groups]
+bench = [
+    "h5py>=3.16.0",
+    "hnswlib>=0.8.0",
+    "matplotlib>=3.11.2",
+]
 dev = [
     "hypothesis>=6.170.17",
     "mypy>=2.4.1",
