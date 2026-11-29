@@ -1,0 +1,141 @@
+[
+ {
+  "Id": "000dc2fb-9a26-418e-9c01-3bc5e4763421",
+  "Number": "25200",
+  "Title": "Systems Programming",
+  "CreditHours": 4.0,
+  "Subject": {
+   "Id": "86ad8a59-6ddc-4067-9f6b-169c8eec86a6",
+   "Name": "Computer Sciences",
+   "Abbreviation": "CS"
+  }
+ },
+ {
+  "Id": "24508954-e0bc-407f-a823-ff348a51ac99",
+  "Number": "18000",
+  "Title": "Problem Solving And Object-Oriented Programming",
+  "CreditHours": 4.0,
+  "Subject": {
+   "Id": "86ad8a59-6ddc-4067-9f6b-169c8eec86a6",
+   "Name": "Computer Sciences",
+   "Abbreviation": "CS"
+  }
+ },
+ {
+  "Id": "edad821c-1d5b-4ab9-bede-ce17be171952",
+  "Number": "26100",
+  "Title": "Multivariate Calculus",
+  "CreditHours": 4.0,
+  "Subject": {
+   "Id": "ebe56a50-27e2-4f76-b464-dbefac97a4e4",
+   "Name": "Mathematics",
+   "Abbreviation": "MA"
+  }
+ },
+ {
+  "Id": "9c1d7e5d-0915-445f-9d1e-b8a8c7d919a9",
+  "Number": "11000",
+  "Title": "The Big Questions: Introduction To Philosophy",
+  "CreditHours": 3.0,
+  "Subject": {
+   "Id": "4130fe88-1691-4f88-9b7a-44372046c350",
+   "Name": "Philosophy",
+   "Abbreviation": "PHIL"
+  }
+ },
+ {
+  "Id": "ca2e313e-ea42-4b92-a62c-cf126ac87d00",
+  "Number": "21700",
+  "Title": "Economics",
+  "CreditHours": 3.0,
+  "Subject": {
+   "Id": "d5a70aba-8b88-4e00-a2f4-314682a18036",
+   "Name": "Agricultural Economics",
+   "Abbreviation": "AGEC"
+  }
+ },
+ {
+  "Id": "0fb8bee1-2857-4b20-89e1-d17a64a8065f",
+  "Number": "12000",
+  "Title": "Elementary Psychology",
+  "CreditHours": 3.0,
+  "Subject": {
+   "Id": "a0fb1efe-0314-4835-a811-0acdb50cbade",
+   "Name": "Psychological Sciences",
+   "Abbreviation": "PSY"
+  }
+ },
+ {
+  "Id": "e16d84ed-65bd-4fa2-879c-1fcad909b0fc",
+  "Number": "20001",
+  "Title": "Electrical Engineering Fundamentals I",
+  "CreditHours": 3.0,
+  "Subject": {
+   "Id": "2df611d3-7690-4495-b05e-8e6652c6b1a0",
+   "Name": "Electrical & Computer Engr",
+   "Abbreviation": "ECE"
+  }
+ },
+ {
+  "Id": "097e1fa7-fee6-441c-ae73-cb16301968c5",
+  "Number": "35000",
+  "Title": "Introduction To Statistics",
+  "CreditHours": 3.0,
+  "Subject": {
+   "Id": "891ed4bb-8106-4b06-98a5-4e6cf7f119ab",
+   "Name": "Statistics",
+   "Abbreviation": "STAT"
+  }
+ },
+ {
+  "Id": "49c0d224-057c-4fdc-97f8-2e6f97308757",
+  "Number": "59000",
+  "Title": "Quality Systems Management",
+  "CreditHours": 3.0,
+  "Subject": {
+   "Id": "ba3527e1-871e-44df-83d2-babf89c6da41",
+   "Name": "Industrial Engineering",
+   "Abbreviation": "IE"
+  }
+ },
+ {
+  "Id": "d05e19e0-90e3-4f6f-a71a-b407b74f7398",
+  "Number": "59000",
+  "Title": "PMP Capstone Proj Preparation",
+  "CreditHours": 3.0,
+  "Subject": {
+   "Id": "ba3527e1-871e-44df-83d2-babf89c6da41",
+   "Name": "Industrial Engineering",
+   "Abbreviation": "IE"
+  }
+ },
+ {
+  "Id": "94add50a-f847-4b19-afb8-27238b0c545c",
+  "Number": "10600",
+  "Title": "First Year Composition With Conferences",
+  "CreditHours": 4.0,
+  "Subject": {
+   "Id": "d32085fa-a54a-4e17-8c35-a7973f799c93",
+   "Name": "English",
+   "Abbreviation": "ENGL"
+  }
+ },
+ {
+  "Id": "4df8eedc-bffa-4320-b6a8-c1d9d06bfeb3",
+  "Number": "30300",
+  "Title": "Essentials Of Nutrition",
+  "CreditHours": 3.0,
+  "Subject": {
+   "Id": "2fe5220b-33d2-4e99-9910-8ce6e622024d",
+   "Name": "Nutrition Science",
+   "Abbreviation": "NUTR"
+  }
+ },
+ {
+  "Id": "broken-record",
+  "Number": "10000",
+  "Title": "No subject",
+  "CreditHours": 3.0,
+  "Subject": null
+ }
+]

@@ -1,0 +1,99 @@
+"""Spring 2027 Purdue courses from the Purdue.io OData API."""
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+PURDUE_IO_COURSES = "https://api.purdue.io/odata/Courses"
+TERM_CODE = "202720"  # Spring 2027
+
+
+@dataclass(frozen=True)
+class Course:
+    id: str
+    subject: str
+    number: str
+    title: str
+    subject_name: str
+    credits: float
+
+    @property
+    def code(self) -> str:
+        return f"{self.subject} {self.number}"
+
+    @property
+    def level(self) -> int:
+        """100 for a 1xxxx course, 300 for a 3xxxx course, and so on."""
+        first = self.number[:1]
+        return int(first) * 100 if first.isdigit() else 0
+
+    def text(self) -> str:
+        """The text that gets embedded for semantic search."""
+        return (
+            f"{self.code}: {self.title}. {self.subject_name} ({self.subject}), "
+            f"{self.level}-level course, {self.credits:g} credit hours."
+        )
+
+    def meta(self) -> dict[str, Any]:
+        return {
+            "code": self.code,
+            "title": self.title,
+            "subject": self.subject,
+            "subject_name": self.subject_name,
+            "credits": self.credits,
+            "level": self.level,
+        }
+
+
+def parse(records: list[dict[str, Any]]) -> list[Course]:
+    """Turn raw Purdue.io records into courses, skipping incomplete ones."""
+    courses: dict[str, Course] = {}
+    for record in records:
+        subject = record.get("Subject") or {}
+        try:
+            course = Course(
+                id=str(record["Id"]),
+                subject=str(subject["Abbreviation"]).strip(),
+                number=str(record["Number"]).strip(),
+                title=" ".join(str(record["Title"]).split()),
+                subject_name=" ".join(str(subject["Name"]).split()),
+                credits=float(record.get("CreditHours") or 0),
+            )
+        except (KeyError, TypeError, ValueError):
+            continue
+        if course.subject and course.number and course.title:
+            courses.setdefault(course.id, course)
+    return sorted(courses.values(), key=lambda c: (c.code, c.title, c.id))
+
+
+def fetch(client: httpx.Client, term: str = TERM_CODE) -> list[dict[str, Any]]:
+    """Download every course offered in ``term``, following result pages."""
+    params: dict[str, str] | None = {
+        "$filter": f"Classes/any(c: c/Term/Code eq '{term}')",
+        "$expand": "Subject",
+        "$select": "Id,Number,Title,CreditHours",
+    }
+    url = PURDUE_IO_COURSES
+    records: list[dict[str, Any]] = []
+    while url:
+        response = client.get(url, params=params, timeout=120)
+        response.raise_for_status()
+        body = response.json()
+        records.extend(body["value"])
+        url = body.get("@odata.nextLink", "")
+        params = None  # the next link already carries the query
+    return records
+
+
+def load_or_fetch(
+    path: Path, client: httpx.Client, refresh: bool = False
+) -> list[Course]:
+    """Read cached raw records from ``path``, downloading them first if needed."""
+    if refresh or not path.exists():
+        records = fetch(client)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(records, indent=1))
+    return parse(json.loads(path.read_text()))
