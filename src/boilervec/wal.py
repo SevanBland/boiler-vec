@@ -171,5 +171,15 @@ class WriteAheadLog:
         self._file.flush()
         os.fsync(self._file.fileno())
 
+    def reset(self) -> None:
+        """Empty the log once its contents are safe in a snapshot."""
+        self._file.truncate(0)
+        self._file.flush()
+        os.fsync(self._file.fileno())
+
+    def size(self) -> int:
+        """Current length of the log file in bytes."""
+        return self.path.stat().st_size
+
     def close(self) -> None:
         self._file.close()

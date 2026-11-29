@@ -96,7 +96,7 @@ def create_app(
         yield
         index: Index = state["index"]
         with lock:
-            index.save_snapshot()
+            index.compact()
             index.close()
 
     def get_index() -> Index:
@@ -159,9 +159,10 @@ def create_app(
 
     @app.post("/api/snapshot")
     def save_snapshot() -> dict[str, int]:
+        """Snapshot the index and compact the write-ahead log."""
         index = get_index()
         with lock:
-            index.save_snapshot()
-            return {"last_seq": index.last_seq}
+            index.compact()
+            return {"last_seq": index.last_seq, "wal_bytes": index.wal_bytes}
 
     return app

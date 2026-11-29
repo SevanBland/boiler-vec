@@ -102,3 +102,11 @@ def test_index_survives_a_restart(tmp_path):
         assert client.get("/api/health").json()["courses"] == 12
         top = client.get("/api/search", params={"q": "nutrition"}).json()["results"][0]
         assert top["code"] == "NUTR 30300"
+
+
+def test_snapshot_endpoint_compacts_the_wal(client):
+    item = {"key": "extra", "vector": [0.5] * 512, "meta": {"code": "X 10000"}}
+    assert client.post("/api/upsert", json={"items": [item]}).status_code == 200
+    body = client.post("/api/snapshot").json()
+    assert body["wal_bytes"] == 0
+    assert client.get("/api/health").json()["courses"] == 13

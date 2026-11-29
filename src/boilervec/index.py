@@ -4,6 +4,10 @@ Every change is written to the WAL and fsynced before it touches the
 in-memory graph, so anything ``upsert`` reported as done survives a crash.
 On open, the index loads the newest snapshot and replays the WAL records
 that came after it.
+
+Compaction keeps the WAL from growing forever: it writes a snapshot that
+covers every logged change, then empties the log. It runs automatically when
+the log passes ``compact_wal_bytes`` and can be called directly.
 """
 
 import fcntl
@@ -25,6 +29,7 @@ WAL_FILE = "wal.log"
 SNAPSHOT_FILE = "index.snap"
 LOCK_FILE = "lock"
 BATCH_SIZE = 100
+DEFAULT_COMPACT_WAL_BYTES = 64 * 1024 * 1024
 
 Meta = Mapping[str, Any]
 
@@ -74,8 +79,10 @@ class Index:
         ef_construction: int = 100,
         ef_search: int = 50,
         seed: int = 0,
+        compact_wal_bytes: int | None = DEFAULT_COMPACT_WAL_BYTES,
     ) -> None:
         self.path = Path(path)
+        self.compact_wal_bytes = compact_wal_bytes
         self.path.mkdir(parents=True, exist_ok=True)
         self._lock = open(self.path / LOCK_FILE, "w")
         try:
@@ -124,9 +131,17 @@ class Index:
         self._seq = self._snapshot_seq
 
         self._wal = WriteAheadLog(self.path / WAL_FILE)
+        replayed = stale = 0
         for record in self._wal.replay():
+            replayed += 1
             if record.seq > self._snapshot_seq:
                 self._apply(record)
+            else:
+                stale += 1
+        if replayed and stale == replayed:
+            # A compaction wrote its snapshot but crashed before emptying the
+            # log. Everything in the log is already in the snapshot.
+            self._wal.reset()
 
     # ----- reading ----------------------------------------------------------
 
@@ -137,6 +152,11 @@ class Index:
     @property
     def metric(self) -> Metric:
         return self._hnsw.metric
+
+    @property
+    def wal_bytes(self) -> int:
+        """Size of the write-ahead log on disk."""
+        return self._wal.size()
 
     @property
     def last_seq(self) -> int:
@@ -206,6 +226,11 @@ class Index:
             if len(batch) == BATCH_SIZE:
                 flush()
         flush()
+        if (
+            self.compact_wal_bytes is not None
+            and self.wal_bytes > self.compact_wal_bytes
+        ):
+            self.compact()
         return UpsertResult(inserted, updated, unchanged)
 
     def _apply(self, record: WalRecord) -> None:
@@ -242,6 +267,17 @@ class Index:
             ),
         )
         self._snapshot_seq = self._seq
+
+    def compact(self) -> None:
+        """Fold the whole WAL into a fresh snapshot, then empty the WAL.
+
+        The order makes it crash-safe: until the new snapshot is durably in
+        place, the old snapshot plus the full log still describe everything.
+        After that, any leftover log records are older than the snapshot and
+        replay skips them.
+        """
+        self.save_snapshot()
+        self._wal.reset()
 
     def close(self) -> None:
         self._wal.close()
