@@ -10,10 +10,15 @@ from numpy.typing import NDArray
 from openai import OpenAI
 
 EMBED_MODEL = "text-embedding-3-small"
+# The model can return shortened vectors. 512 of its 1,536 dimensions cuts
+# index memory and snapshot size by two thirds, and short course titles don't
+# need the extra detail.
 EMBED_DIM = 512
 
 
 class Embedder(Protocol):
+    """Anything that turns texts into vectors of a fixed length."""
+
     dim: int
 
     def embed(self, texts: Sequence[str]) -> NDArray[np.float32]:
@@ -30,6 +35,8 @@ class OpenAIEmbedder:
     def __init__(
         self, client: OpenAI | None = None, dim: int = EMBED_DIM, batch: int = 256
     ) -> None:
+        # 256 texts per request keeps each request well under the API's size
+        # limits while making only about 20 calls for the whole catalog.
         self._client = client or OpenAI()
         self.dim = dim
         self._batch = batch
@@ -41,9 +48,10 @@ class OpenAIEmbedder:
             response = self._client.embeddings.create(
                 model=EMBED_MODEL, input=chunk, dimensions=self.dim
             )
-            rows.extend(
-                d.embedding for d in sorted(response.data, key=lambda d: d.index)
-            )
+            # Each result carries the index of its input text; sort by it
+            # rather than relying on the order of the response.
+            ordered = sorted(response.data, key=lambda item: item.index)
+            rows.extend(item.embedding for item in ordered)
         return np.asarray(rows, dtype=np.float32).reshape(len(texts), self.dim)
 
 

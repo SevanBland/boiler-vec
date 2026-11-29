@@ -1,30 +1,20 @@
-import json
-from pathlib import Path
-from typing import Any
-
 import httpx
 
 from app.courses import Course, fetch, load_or_fetch, parse
-
-FIXTURE = Path(__file__).parent / "fixtures" / "purdue_courses.json"
-
-
-def load_fixture() -> list[dict[str, Any]]:
-    records: list[dict[str, Any]] = json.loads(FIXTURE.read_text())
-    return records
+from tests.app_helpers import COURSE_FIXTURE, fixture_records
 
 
 def test_parse_keeps_complete_records_and_sorts_by_code():
-    courses = parse(load_fixture())
+    courses = parse(fixture_records())
     assert len(courses) == 12  # the record without a subject is skipped
     codes = [c.code for c in courses]
     assert codes == sorted(codes)
     assert codes.count("IE 59000") == 2  # topics courses share a code
-    assert len({c.id for c in courses}) == 12
+    assert len({c.purdue_id for c in courses}) == 12
 
 
 def test_course_fields_and_text():
-    course = next(c for c in parse(load_fixture()) if c.code == "CS 25200")
+    course = next(c for c in parse(fixture_records()) if c.code == "CS 25200")
     assert course.level == 200
     assert course.meta() == {
         "code": "CS 25200",
@@ -64,7 +54,7 @@ def test_fetch_follows_next_links_without_the_network():
 
 def test_load_or_fetch_uses_the_cache(tmp_path):
     cache = tmp_path / "courses.json"
-    cache.write_text(FIXTURE.read_text())
+    cache.write_text(COURSE_FIXTURE.read_text())
 
     def fail(request: httpx.Request) -> httpx.Response:
         raise AssertionError("should not download when the cache exists")

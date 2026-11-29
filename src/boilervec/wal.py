@@ -167,7 +167,7 @@ class WriteAheadLog:
         """Durably append ``records``; returns only after ``fsync``."""
         if not records:
             return
-        self._file.write(b"".join(encode(r) for r in records))
+        self._file.write(b"".join(encode(record) for record in records))
         self._file.flush()
         os.fsync(self._file.fileno())
 

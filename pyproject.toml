@@ -53,4 +53,7 @@ disallow_incomplete_defs = false
 [tool.pytest]
 testpaths = ["tests"]
 addopts = ["--import-mode=importlib"]
+# Puts the repository root on the import path so test files can share
+# helpers with `from tests.helpers import ...`.
+pythonpath = ["."]
 strict = true

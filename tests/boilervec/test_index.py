@@ -7,23 +7,16 @@ from hypothesis import strategies as st
 
 from boilervec import HNSWIndex, Index, Item, SnapshotError
 from boilervec.index import SNAPSHOT_FILE, WAL_FILE
+from tests.helpers import items, vector
 
 DIM = 8
-
-
-def vec(i: int) -> np.ndarray:
-    return np.random.default_rng(i).standard_normal(DIM).astype(np.float32)
-
-
-def items(start: int, stop: int, tag: str = "a") -> list[Item]:
-    return [Item(f"key{i}", vec(i), {"i": i, "tag": tag}) for i in range(start, stop)]
 
 
 def test_upsert_then_search(tmp_path):
     with Index(tmp_path, DIM) as index:
         result = index.upsert(items(0, 50))
         assert (result.inserted, result.updated, result.unchanged) == (50, 0, 0)
-        top = index.search(vec(7), k=1)[0]
+        top = index.search(vector(7), k=1)[0]
         assert top.key == "key7"
         assert top.meta == {"i": 7, "tag": "a"}
         assert top.distance == pytest.approx(0, abs=1e-5)
@@ -42,7 +35,7 @@ def test_existing_keys_only_refresh_metadata(tmp_path):
 def test_duplicate_keys_inside_one_batch(tmp_path):
     with Index(tmp_path, DIM) as index:
         result = index.upsert(
-            [Item("x", vec(1), {"v": 1}), Item("x", vec(2), {"v": 2})]
+            [Item("x", vector(1), {"v": 1}), Item("x", vector(2), {"v": 2})]
         )
         assert (result.inserted, result.updated) == (1, 1)
         assert index.get("x") == {"v": 2}
@@ -67,7 +60,7 @@ def test_reopen_replays_the_wal(tmp_path):
     with Index(tmp_path, DIM) as index:
         assert len(index) == 250
         assert index.last_seq == seq
-        assert index.search(vec(123), k=1)[0].key == "key123"
+        assert index.search(vector(123), k=1)[0].key == "key123"
 
 
 def test_snapshot_plus_wal_recovers_everything(tmp_path):
@@ -79,20 +72,20 @@ def test_snapshot_plus_wal_recovers_everything(tmp_path):
     with Index(tmp_path, DIM) as index:
         assert len(index) == 160
         assert index.get("key3")["tag"] == "new"
-        assert index.search(vec(150), k=1)[0].key == "key150"
+        assert index.search(vector(150), k=1)[0].key == "key150"
 
 
 def test_recovery_rebuilds_the_identical_graph(tmp_path):
     reference = HNSWIndex(DIM)
     for i in range(300):
-        reference.add(vec(i))
+        reference.add(vector(i))
     with Index(tmp_path, DIM) as index:
         index.upsert(items(0, 120))
         index.save_snapshot()
         index.upsert(items(120, 300))
     with Index(tmp_path, DIM) as index:
-        assert index._hnsw.links == reference.links
-        assert index._hnsw.entry_point == reference.entry_point
+        assert index.graph.links == reference.links
+        assert index.graph.entry_point == reference.entry_point
 
 
 @settings(
@@ -106,13 +99,13 @@ def test_snapshot_round_trip(tmp_path_factory, n, metric):
     with Index(path, DIM, metric) as index:
         index.upsert(items(0, n))
         index.save_snapshot()
-        before = [index.search(vec(i), k=5) for i in range(0, n, 7)]
-        links = index._hnsw.links
+        before = [index.search(vector(i), k=5) for i in range(0, n, 7)]
+        links = index.graph.links
     os.remove(path / WAL_FILE)  # prove the snapshot alone is enough
     with Index(path, DIM, metric) as index:
         assert len(index) == n
-        assert index._hnsw.links == links
-        assert [index.search(vec(i), k=5) for i in range(0, n, 7)] == before
+        assert index.graph.links == links
+        assert [index.search(vector(i), k=5) for i in range(0, n, 7)] == before
 
 
 def test_damaged_snapshot_is_detected(tmp_path):

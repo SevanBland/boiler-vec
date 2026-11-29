@@ -16,7 +16,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Self
+from typing import Any, Self, TextIO
 
 from numpy.typing import ArrayLike
 
@@ -28,6 +28,9 @@ from boilervec.wal import RecordKind, WalRecord, WriteAheadLog
 WAL_FILE = "wal.log"
 SNAPSHOT_FILE = "index.snap"
 LOCK_FILE = "lock"
+# One fsync per 100 records: fsync is the slow part of a write (milliseconds
+# each), so batching makes bulk loads about 100x faster while every upsert
+# call is still fully durable when it returns.
 BATCH_SIZE = 100
 DEFAULT_COMPACT_WAL_BYTES = 64 * 1024 * 1024
 
@@ -58,6 +61,8 @@ class UpsertResult:
 
 
 def _encode_meta(meta: Meta | None) -> bytes:
+    # sort_keys gives identical bytes for equal dicts, so "has the metadata
+    # changed?" is a plain bytes comparison.
     return json.dumps(meta or {}, sort_keys=True, separators=(",", ":")).encode()
 
 
@@ -65,8 +70,9 @@ class Index:
     """A crash-safe vector index stored in one directory.
 
     Keys are strings. Upserting a key that already exists keeps its vector
-    (HNSW graphs do not support moving a node) and only replaces its
-    metadata if the metadata changed.
+    and only replaces its metadata if the metadata changed. HNSW has no way
+    to move a node once it is linked into the graph, and the course data
+    this serves never changes a course's text mid-semester.
     """
 
     def __init__(
@@ -84,53 +90,80 @@ class Index:
         self.path = Path(path)
         self.compact_wal_bytes = compact_wal_bytes
         self.path.mkdir(parents=True, exist_ok=True)
-        self._lock = open(self.path / LOCK_FILE, "w")
+        self._lock = self._lock_directory()
         try:
-            fcntl.flock(self._lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
+            self._keys: list[str] = []
+            self._metas: list[bytes] = []
+            self._snapshot_seq = 0
+            # Settings saved in a snapshot win over the arguments, so reopening
+            # an index never silently changes how its graph was built.
+            graph = self._load_snapshot(dim, Metric(metric))
+            if graph is None:
+                graph = HNSWIndex(
+                    dim,
+                    metric,
+                    m=m,
+                    ef_construction=ef_construction,
+                    ef_search=ef_search,
+                    seed=seed,
+                )
+            self._hnsw = graph
+            self._slots = {key: slot for slot, key in enumerate(self._keys)}
+            self._seq = self._snapshot_seq
+            self._wal = WriteAheadLog(self.path / WAL_FILE)
+            self._replay_wal()
+        except BaseException:
             self._lock.close()
+            raise
+
+    def _lock_directory(self) -> TextIO:
+        """Take an exclusive lock so two processes never write one index.
+
+        Two writers would interleave WAL records and corrupt each other's view
+        of the graph. ``flock`` is released by the OS even if the process is
+        killed, so a crash never leaves a stale lock behind.
+        """
+        # Not a `with` block: the file must stay open, holding the lock,
+        # until close().
+        lock = open(self.path / LOCK_FILE, "w")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            lock.close()
             msg = f"{self.path} is already open in another process"
             raise RuntimeError(msg) from exc
+        return lock
 
-        self._keys: list[str] = []
-        self._metas: list[bytes] = []
-        self._snapshot_seq = 0
+    def _load_snapshot(self, dim: int, metric: Metric) -> HNSWIndex | None:
+        """Restore the graph from the snapshot file, if there is one."""
         snap_path = self.path / SNAPSHOT_FILE
-        if snap_path.exists():
-            snap = snapshot.load(snap_path)
-            if snap.dim != dim or snap.metric != Metric(metric):
-                self._lock.close()
-                raise ValueError(
-                    f"index at {self.path} is {snap.metric} with dim {snap.dim}"
-                )
-            p = snap.params
-            self._hnsw = HNSWIndex(
-                dim,
-                snap.metric,
-                m=p.m,
-                ef_construction=p.ef_construction,
-                ef_search=p.ef_search,
-                seed=p.seed,
+        if not snap_path.exists():
+            return None
+        snap = snapshot.load(snap_path)
+        if snap.dim != dim or snap.metric != metric:
+            raise ValueError(
+                f"index at {self.path} is {snap.metric} with dim {snap.dim}, "
+                f"not {metric} with dim {dim}"
             )
-            self._hnsw.restore(
-                snap.vectors, snap.levels, snap.links, snap.entry_point, snap.max_level
-            )
-            self._keys = snap.keys
-            self._metas = snap.metas
-            self._snapshot_seq = snap.last_seq
-        else:
-            self._hnsw = HNSWIndex(
-                dim,
-                metric,
-                m=m,
-                ef_construction=ef_construction,
-                ef_search=ef_search,
-                seed=seed,
-            )
-        self._slots = {key: slot for slot, key in enumerate(self._keys)}
-        self._seq = self._snapshot_seq
+        params = snap.params
+        graph = HNSWIndex(
+            dim,
+            snap.metric,
+            m=params.m,
+            ef_construction=params.ef_construction,
+            ef_search=params.ef_search,
+            seed=params.seed,
+        )
+        graph.restore(
+            snap.vectors, snap.levels, snap.links, snap.entry_point, snap.max_level
+        )
+        self._keys = snap.keys
+        self._metas = snap.metas
+        self._snapshot_seq = snap.last_seq
+        return graph
 
-        self._wal = WriteAheadLog(self.path / WAL_FILE)
+    def _replay_wal(self) -> None:
+        """Apply every logged change newer than the snapshot."""
         replayed = stale = 0
         for record in self._wal.replay():
             replayed += 1
@@ -140,10 +173,11 @@ class Index:
                 stale += 1
         if replayed and stale == replayed:
             # A compaction wrote its snapshot but crashed before emptying the
-            # log. Everything in the log is already in the snapshot.
+            # log. Everything in the log is already in the snapshot, so
+            # finish the job now.
             self._wal.reset()
 
-    # ----- reading ----------------------------------------------------------
+    # Reading
 
     @property
     def dim(self) -> int:
@@ -152,6 +186,11 @@ class Index:
     @property
     def metric(self) -> Metric:
         return self._hnsw.metric
+
+    @property
+    def graph(self) -> HNSWIndex:
+        """The underlying HNSW graph, for inspection by tests and tools."""
+        return self._hnsw
 
     @property
     def wal_bytes(self) -> int:
@@ -186,52 +225,64 @@ class Index:
             for slot, dist in self._hnsw.search(query, k, ef)
         ]
 
-    # ----- writing ----------------------------------------------------------
+    # Writing
 
     def upsert(self, items: Iterable[Item]) -> UpsertResult:
         """Add new keys and refresh metadata of existing ones.
 
-        Items are logged in batches of up to 100 with one fsync per batch.
-        When this returns, every change is durable.
+        Items are logged in batches of up to ``BATCH_SIZE`` with one fsync per
+        batch. When this returns, every change is durable.
         """
         inserted = updated = unchanged = 0
         batch: list[WalRecord] = []
-        pending: dict[str, bytes] = {}  # key -> metadata after this batch
-
-        def flush() -> None:
-            if batch:
-                self._wal.append(batch)
-                for record in batch:
-                    self._apply(record)
-                batch.clear()
-                pending.clear()
+        # Metadata as it will be after this batch, so a key repeated inside
+        # one batch is compared with its newest value, not the stored one.
+        pending: dict[str, bytes] = {}
 
         for item in items:
             meta = _encode_meta(item.meta)
             current = pending.get(item.key)
             if current is None and item.key in self._slots:
                 current = self._metas[self._slots[item.key]]
+
             if current is None:
                 vector = as_vector(item.vector, self.dim)
-                prepare(vector, self.dim, self.metric)  # reject before logging
-                kind, vec, inserted = RecordKind.INSERT, vector, inserted + 1
+                # Validate before logging: a bad vector that reached the WAL
+                # would fail again on every future replay.
+                prepare(vector, self.dim, self.metric)
+                record = WalRecord(
+                    self._seq + 1, RecordKind.INSERT, item.key, meta, vector
+                )
+                inserted += 1
             elif current != meta:
-                kind, vec, updated = RecordKind.SET_META, None, updated + 1
+                record = WalRecord(self._seq + 1, RecordKind.SET_META, item.key, meta)
+                updated += 1
             else:
                 unchanged += 1
                 continue
+
             self._seq += 1
-            batch.append(WalRecord(self._seq, kind, item.key, meta, vec))
+            batch.append(record)
             pending[item.key] = meta
             if len(batch) == BATCH_SIZE:
-                flush()
-        flush()
+                self._commit(batch)
+                batch, pending = [], {}
+        self._commit(batch)
+
         if (
             self.compact_wal_bytes is not None
             and self.wal_bytes > self.compact_wal_bytes
         ):
             self.compact()
         return UpsertResult(inserted, updated, unchanged)
+
+    def _commit(self, batch: list[WalRecord]) -> None:
+        """Make a batch durable, then apply it in memory (always in that order)."""
+        if not batch:
+            return
+        self._wal.append(batch)
+        for record in batch:
+            self._apply(record)
 
     def _apply(self, record: WalRecord) -> None:
         if record.kind is RecordKind.INSERT:
@@ -245,23 +296,23 @@ class Index:
             self._metas[self._slots[record.key]] = record.meta
         self._seq = record.seq
 
-    # ----- snapshots and lifecycle ------------------------------------------
+    # Snapshots and lifecycle
 
     def save_snapshot(self) -> None:
         """Write every change so far into a new snapshot file."""
-        h = self._hnsw
+        graph = self._hnsw
         snapshot.save(
             self.path / SNAPSHOT_FILE,
             snapshot.Snapshot(
-                metric=h.metric,
-                dim=h.dim,
-                params=h.params,
+                metric=graph.metric,
+                dim=graph.dim,
+                params=graph.params,
                 last_seq=self._seq,
-                vectors=h.vectors,
-                levels=h.levels,
-                links=h.links,
-                entry_point=h.entry_point,
-                max_level=h.max_level,
+                vectors=graph.vectors,
+                levels=graph.levels,
+                links=graph.links,
+                entry_point=graph.entry_point,
+                max_level=graph.max_level,
                 keys=self._keys,
                 metas=self._metas,
             ),

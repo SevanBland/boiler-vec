@@ -50,6 +50,8 @@ export default function App() {
   async function runSearch(text: string) {
     const q = text.trim()
     if (!q) return
+    // Cancel the previous request so a slow, older response can't arrive
+    // late and replace the results of a newer search.
     inFlight.current?.abort()
     const controller = new AbortController()
     inFlight.current = controller

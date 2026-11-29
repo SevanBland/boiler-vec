@@ -18,12 +18,13 @@ def make_records(n: int, start: int = 1) -> list[WalRecord]:
     return records
 
 
-def same(a: WalRecord, b: WalRecord) -> bool:
-    if (a.seq, a.kind, a.key, a.meta) != (b.seq, b.kind, b.key, b.meta):
+def same(expected: WalRecord, actual: WalRecord) -> bool:
+    fields = (expected.seq, expected.kind, expected.key, expected.meta)
+    if fields != (actual.seq, actual.kind, actual.key, actual.meta):
         return False
-    if a.vector is None or b.vector is None:
-        return a.vector is None and b.vector is None
-    return np.array_equal(a.vector, b.vector)
+    if expected.vector is None or actual.vector is None:
+        return expected.vector is None and actual.vector is None
+    return np.array_equal(expected.vector, actual.vector)
 
 
 def test_records_round_trip():
@@ -31,7 +32,7 @@ def test_records_round_trip():
     data = b"".join(encode(r) for r in records)
     decoded, end = scan(data)
     assert end == len(data)
-    assert all(same(a, b) for a, b in zip(records, decoded, strict=True))
+    assert all(same(want, got) for want, got in zip(records, decoded, strict=True))
 
 
 def test_unicode_keys_survive():

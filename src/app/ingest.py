@@ -4,11 +4,17 @@ Usage::
 
     python -m app.ingest --api http://localhost:8000
 
-Needs ``OPENAI_API_KEY``. Course data is cached in ``data/courses.json``;
-pass ``--refresh`` to download it again.
+Course data is cached in ``data/courses.json``; pass ``--refresh`` to
+download it again. Upserting is safe to repeat: unchanged courses are
+skipped.
+
+Ingest goes through the HTTP API instead of opening the index directly
+because only one process may hold the index, and in production that is the
+running API server.
 """
 
 import argparse
+import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -16,30 +22,32 @@ import httpx
 
 from app.courses import Course, load_or_fetch
 from app.embed import Embedder, OpenAIEmbedder
-
-BATCH = 100
+from app.schemas import MAX_UPSERT_ITEMS
 
 
 def ingest(
     courses: Sequence[Course], embedder: Embedder, post: Callable[..., httpx.Response]
 ) -> dict[str, int]:
-    """Embed ``courses`` and upsert them in batches; return summed counts."""
+    """Embed ``courses`` and upsert them in batches; return summed counts.
+
+    ``post`` is any function shaped like ``httpx.Client.post``, which lets
+    tests pass FastAPI's in-process test client instead of a real server.
+    """
     totals = {"inserted": 0, "updated": 0, "unchanged": 0}
-    for start in range(0, len(courses), BATCH):
-        chunk = courses[start : start + BATCH]
-        vectors = embedder.embed([c.text() for c in chunk])
+    for start in range(0, len(courses), MAX_UPSERT_ITEMS):
+        chunk = courses[start : start + MAX_UPSERT_ITEMS]
+        vectors = embedder.embed([course.text() for course in chunk])
         items = [
-            {"key": c.id, "vector": v.tolist(), "meta": c.meta()}
-            for c, v in zip(chunk, vectors, strict=True)
+            {"key": course.purdue_id, "vector": vector.tolist(), "meta": course.meta()}
+            for course, vector in zip(chunk, vectors, strict=True)
         ]
         response = post("/api/upsert", json={"items": items})
         response.raise_for_status()
-        body = response.json()
+        counts = response.json()
         for name in totals:
-            totals[name] += body[name]
-        print(
-            f"  {min(start + BATCH, len(courses))}/{len(courses)} courses", flush=True
-        )
+            totals[name] += counts[name]
+        done = min(start + MAX_UPSERT_ITEMS, len(courses))
+        print(f"  {done}/{len(courses)} courses", flush=True)
     post("/api/snapshot").raise_for_status()
     return totals
 
@@ -51,11 +59,23 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--refresh", action="store_true")
     args = parser.parse_args(argv)
 
-    with httpx.Client() as purdue:
-        courses = load_or_fetch(args.courses, purdue, refresh=args.refresh)
+    try:
+        with httpx.Client() as purdue:
+            courses = load_or_fetch(args.courses, purdue, refresh=args.refresh)
+    except httpx.HTTPError as exc:
+        sys.exit(f"Could not download courses from Purdue.io ({exc}). Try again.")
     print(f"Loaded {len(courses)} Spring 2027 courses")
-    with httpx.Client(base_url=args.api, timeout=120) as api:
-        totals = ingest(courses, OpenAIEmbedder(), api.post)
+
+    try:
+        with httpx.Client(base_url=args.api, timeout=120) as api:
+            totals = ingest(courses, OpenAIEmbedder(), api.post)
+    except httpx.ConnectError:
+        sys.exit(
+            f"Could not reach the BoilerVec API at {args.api}. Start it first:\n"
+            "  uv run uvicorn --factory app.main:create_app"
+        )
+    except httpx.HTTPStatusError as exc:
+        sys.exit(f"The API rejected a request: {exc.response.text}")
     print(
         f"Done: {totals['inserted']} inserted, {totals['updated']} updated, "
         f"{totals['unchanged']} unchanged"

@@ -6,7 +6,7 @@ from numpy.typing import ArrayLike
 from boilervec.distance import Metric, prepare
 from boilervec.store import VectorStore
 
-Hit = tuple[int, float]
+Hit = tuple[int, float]  # (slot, distance), the result type every index returns
 
 
 class BruteForceIndex:
@@ -35,12 +35,12 @@ class BruteForceIndex:
         count = len(self._store)
         if count == 0:
             return []
-        q = prepare(query, self.dim, self.metric)
-        dists = self._store.distances_to_all(q)
+        dists = self._store.distances_to_all(prepare(query, self.dim, self.metric))
         k = min(k, count)
-        if k < count:
-            top = np.argpartition(dists, k - 1)[:k]
-        else:
-            top = np.arange(count)
-        order = top[np.lexsort((top, dists[top]))]
+        # argpartition finds the k smallest in linear time; fully sorting
+        # every distance would waste work on the thousands we throw away.
+        nearest = np.argpartition(dists, k - 1)[:k] if k < count else np.arange(count)
+        # Sort by distance, breaking ties by slot, so equal-distance results
+        # come back in the same order as HNSW returns them. Tests compare the two.
+        order = nearest[np.lexsort((nearest, dists[nearest]))]
         return [(int(slot), float(dists[slot])) for slot in order]

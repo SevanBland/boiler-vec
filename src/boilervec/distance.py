@@ -11,6 +11,8 @@ from enum import StrEnum
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+# float32 everywhere: half the memory of float64, more than enough precision to
+# rank neighbors, and the type embedding APIs and ANN benchmarks use.
 Vector = NDArray[np.float32]
 Matrix = NDArray[np.float32]
 

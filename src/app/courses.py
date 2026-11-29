@@ -1,4 +1,9 @@
-"""Spring 2027 Purdue courses from the Purdue.io OData API."""
+"""Spring 2027 Purdue courses from the Purdue.io OData API.
+
+Purdue.io's course descriptions are almost all empty or registration notes
+("Evening Exams Required."), so the text we embed is built from the fields
+that are reliable: code, title, subject name, level and credits.
+"""
 
 import json
 from dataclasses import dataclass
@@ -13,7 +18,9 @@ TERM_CODE = "202720"  # Spring 2027
 
 @dataclass(frozen=True)
 class Course:
-    id: str
+    # Purdue.io's GUID, used as the index key. Codes are not unique: topics
+    # courses such as "IE 59000" appear once per topic with different titles.
+    purdue_id: str
     subject: str
     number: str
     title: str
@@ -55,7 +62,7 @@ def parse(records: list[dict[str, Any]]) -> list[Course]:
         subject = record.get("Subject") or {}
         try:
             course = Course(
-                id=str(record["Id"]),
+                purdue_id=str(record["Id"]),
                 subject=str(subject["Abbreviation"]).strip(),
                 number=str(record["Number"]).strip(),
                 title=" ".join(str(record["Title"]).split()),
@@ -65,8 +72,8 @@ def parse(records: list[dict[str, Any]]) -> list[Course]:
         except (KeyError, TypeError, ValueError):
             continue
         if course.subject and course.number and course.title:
-            courses.setdefault(course.id, course)
-    return sorted(courses.values(), key=lambda c: (c.code, c.title, c.id))
+            courses.setdefault(course.purdue_id, course)
+    return sorted(courses.values(), key=lambda c: (c.code, c.title, c.purdue_id))
 
 
 def fetch(client: httpx.Client, term: str = TERM_CODE) -> list[dict[str, Any]]:
@@ -84,7 +91,7 @@ def fetch(client: httpx.Client, term: str = TERM_CODE) -> list[dict[str, Any]]:
         body = response.json()
         records.extend(body["value"])
         url = body.get("@odata.nextLink", "")
-        params = None  # the next link already carries the query
+        params = None  # the next link already carries the query string
     return records
 
 

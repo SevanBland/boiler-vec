@@ -16,7 +16,7 @@ vectors = arrays(
     np.float32,
     DIM,
     elements=st.floats(-1, 1, width=32, allow_subnormal=False),
-).filter(lambda v: float(np.linalg.norm(v)) > 1e-3)
+).filter(lambda candidate: float(np.linalg.norm(candidate)) > 1e-3)  # no zero vectors
 
 
 def build_both(
@@ -24,9 +24,9 @@ def build_both(
 ) -> tuple[HNSWIndex, BruteForceIndex]:
     hnsw = HNSWIndex(DIM, metric, m=4, ef_construction=32, seed=7)
     brute = BruteForceIndex(DIM, metric)
-    for v in data:
-        hnsw.add(v)
-        brute.add(v)
+    for row in data:
+        hnsw.add(row)
+        brute.add(row)
     return hnsw, brute
 
 
@@ -54,14 +54,14 @@ def test_hnsw_equals_brute_force_when_ef_covers_every_node(data, query, metric):
 @given(data=st.lists(vectors, min_size=1, max_size=60))
 def test_graph_invariants_hold(data):
     hnsw, _ = build_both(data, Metric.L2)
-    p = hnsw.params
+    params = hnsw.params
     for slot, layers in enumerate(hnsw.links):
         assert len(layers) == hnsw.levels[slot] + 1
         for layer, links in enumerate(layers):
-            assert len(links) <= (p.m_max0 if layer == 0 else p.m)
+            assert len(links) <= (params.max_links_layer0 if layer == 0 else params.m)
             assert slot not in links
             assert len(set(links)) == len(links)
-            assert all(hnsw.levels[nb] >= layer for nb in links)
+            assert all(hnsw.levels[neighbor] >= layer for neighbor in links)
     assert hnsw.entry_point is not None
     assert hnsw.levels[hnsw.entry_point] == hnsw.max_level == max(hnsw.levels)
 
@@ -87,9 +87,9 @@ def test_recall_on_random_data(metric):
     queries = rng.standard_normal((50, 32)).astype(np.float32)
     hnsw = HNSWIndex(32, metric, m=16, ef_construction=100, seed=1)
     brute = BruteForceIndex(32, metric)
-    for v in data:
-        hnsw.add(v)
-        brute.add(v)
+    for row in data:
+        hnsw.add(row)
+        brute.add(row)
     assert recall_at_k(hnsw, brute, queries, k=10, ef=100) >= 0.95
 
 
@@ -99,19 +99,19 @@ def test_level_distribution_follows_ml():
     above_zero = sum(level > 0 for level in levels) / len(levels)
     assert above_zero == pytest.approx(1 / 16, abs=0.01)
     assert levels == [index.level_for(slot) for slot in range(20000)]
-    assert math.isfinite(index.params.level_mult)
+    assert math.isfinite(index.params.level_multiplier)
 
 
 def test_same_inserts_build_the_same_graph():
     rng = np.random.default_rng(5)
     data = rng.standard_normal((300, 8)).astype(np.float32)
-    a = HNSWIndex(8, "cosine", seed=11)
-    b = HNSWIndex(8, "cosine", seed=11)
-    for v in data:
-        a.add(v)
-        b.add(v)
-    assert a.links == b.links
-    assert a.entry_point == b.entry_point
+    first = HNSWIndex(8, "cosine", seed=11)
+    second = HNSWIndex(8, "cosine", seed=11)
+    for row in data:
+        first.add(row)
+        second.add(row)
+    assert first.links == second.links
+    assert first.entry_point == second.entry_point
 
 
 def test_empty_and_invalid_inputs():

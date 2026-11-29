@@ -5,65 +5,61 @@ Run with ``uvicorn --factory app.main:create_app``. Only ``/api/search`` and
 and ``/api/snapshot`` internal.
 """
 
+import logging
 import os
 import threading
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated
 
 import numpy as np
 from fastapi import FastAPI, HTTPException, Query, Request
 from numpy.typing import NDArray
-from pydantic import BaseModel, Field
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
 from app.embed import Embedder, OpenAIEmbedder
+from app.schemas import (
+    CompactResponse,
+    CourseHit,
+    Health,
+    SearchResponse,
+    UpsertRequest,
+    UpsertResponse,
+)
 from boilervec import Index, Item
 
 DEFAULT_INDEX_DIR = "data/index"
 DEFAULT_SEARCH_LIMIT = "30/minute"
-MAX_UPSERT_ITEMS = 100
+# The HNSW beam width for live searches. At 4,815 courses, 64 finds the true
+# top results almost every time and still answers in about a millisecond.
+SEARCH_EF = 64
+
+log = logging.getLogger("boilervec.api")
 
 
-class CourseHit(BaseModel):
-    code: str = ""
-    title: str = ""
-    subject: str = ""
-    subject_name: str = ""
-    credits: float = 0
-    level: int = 0
-    score: float = Field(description="Cosine similarity; 1 is a perfect match.")
+class SearchService:
+    """Owns the index and embedder, and serializes access to the index.
 
+    FastAPI runs plain ``def`` endpoints on a thread pool, but the HNSW graph
+    is not safe to read while another thread inserts into it. One lock keeps
+    it correct; searches take about a millisecond, so contention is low.
+    """
 
-class SearchResponse(BaseModel):
-    query: str
-    results: list[CourseHit]
+    def __init__(self, index: Index, embedder: Embedder) -> None:
+        self.index = index
+        self.embedder = embedder
+        self.lock = threading.Lock()
+        # Popular queries ("computer science", "psychology") repeat often, and
+        # each embedding is a paid network call, so cache recent ones.
+        self.embed_query = lru_cache(maxsize=2048)(self._embed_query)
 
-
-class UpsertItem(BaseModel):
-    key: str = Field(min_length=1, max_length=200)
-    vector: list[float]
-    meta: dict[str, Any] = Field(default_factory=dict)
-
-
-class UpsertRequest(BaseModel):
-    items: list[UpsertItem] = Field(max_length=MAX_UPSERT_ITEMS)
-
-
-class UpsertResponse(BaseModel):
-    inserted: int
-    updated: int
-    unchanged: int
-    total: int
-
-
-class Health(BaseModel):
-    status: str
-    courses: int
+    def _embed_query(self, text: str) -> NDArray[np.float32]:
+        vector: NDArray[np.float32] = self.embedder.embed([text])[0]
+        return vector
 
 
 def create_app(
@@ -72,38 +68,27 @@ def create_app(
     embedder: Embedder | None = None,
     search_limit: str | None = None,
 ) -> FastAPI:
+    """Build the app. Arguments override environment settings (used by tests)."""
     index_dir = Path(
         index_dir or os.environ.get("BOILERVEC_INDEX_DIR", DEFAULT_INDEX_DIR)
     )
     search_limit = search_limit or os.environ.get(
         "BOILERVEC_SEARCH_LIMIT", DEFAULT_SEARCH_LIMIT
     )
-    state: dict[str, Any] = {}
-    lock = threading.Lock()  # one writer or reader at a time inside the engine
+    services: dict[str, SearchService] = {}
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         model = embedder or OpenAIEmbedder()
-        state["embedder"] = model
-        state["index"] = Index(index_dir, model.dim, "cosine")
-
-        @lru_cache(maxsize=2048)
-        def embed_query(text: str) -> NDArray[np.float32]:
-            row: NDArray[np.float32] = model.embed([text])[0]
-            return row
-
-        state["embed_query"] = embed_query
+        services["search"] = SearchService(Index(index_dir, model.dim, "cosine"), model)
         yield
-        index: Index = state["index"]
-        with lock:
-            index.compact()
-            index.close()
+        service = services.pop("search")
+        with service.lock:
+            # Compacting on shutdown means the next start loads one snapshot
+            # instead of replaying a long log.
+            service.index.compact()
+            service.index.close()
 
-    def get_index() -> Index:
-        index: Index = state["index"]
-        return index
-
-    limiter = Limiter(key_func=get_remote_address)
     app = FastAPI(
         title="BoilerVec",
         lifespan=lifespan,
@@ -111,12 +96,15 @@ def create_app(
         redoc_url=None,
         openapi_url=None,
     )
+    limiter = Limiter(key_func=get_remote_address)
     app.state.limiter = limiter
+    # slowapi's handler is typed for its own exception class, which FastAPI's
+    # stubs don't accept; it works at runtime.
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)  # type: ignore[arg-type]
 
     @app.get("/api/health")
     def health() -> Health:
-        return Health(status="ok", courses=len(get_index()))
+        return Health(status="ok", courses=len(services["search"].index))
 
     @app.get("/api/search")
     @limiter.limit(search_limit)
@@ -125,13 +113,19 @@ def create_app(
         q: Annotated[str, Query(min_length=1, max_length=200)],
         k: Annotated[int, Query(ge=1, le=50)] = 10,
     ) -> SearchResponse:
+        service = services["search"]
         text = " ".join(q.split())
         if not text:
             raise HTTPException(422, "query is empty")
-        embed_query: Callable[[str], NDArray[np.float32]] = state["embed_query"]
-        vector = embed_query(text)
-        with lock:
-            hits = get_index().search(vector, k=k, ef=max(64, k))
+        try:
+            vector = service.embed_query(text)
+        except Exception as exc:
+            # The embedding provider is the one part outside our control. Tell
+            # the visitor to retry instead of showing a 500 page.
+            log.exception("embedding failed for a search")
+            raise HTTPException(503, "Search is temporarily unavailable.") from exc
+        with service.lock:
+            hits = service.index.search(vector, k=k, ef=max(SEARCH_EF, k))
         return SearchResponse(
             query=text,
             results=[
@@ -142,13 +136,13 @@ def create_app(
 
     @app.post("/api/upsert")
     def upsert(body: UpsertRequest) -> UpsertResponse:
-        index = get_index()
-        items = [Item(i.key, i.vector, i.meta) for i in body.items]
+        service = services["search"]
+        items = [Item(item.key, item.vector, item.meta) for item in body.items]
         try:
-            with lock:
-                result = index.upsert(items)
-                total = len(index)
-        except ValueError as exc:
+            with service.lock:
+                result = service.index.upsert(items)
+                total = len(service.index)
+        except ValueError as exc:  # wrong dimension, NaN values, zero vector
             raise HTTPException(422, str(exc)) from exc
         return UpsertResponse(
             inserted=result.inserted,
@@ -158,11 +152,13 @@ def create_app(
         )
 
     @app.post("/api/snapshot")
-    def save_snapshot() -> dict[str, int]:
+    def save_snapshot() -> CompactResponse:
         """Snapshot the index and compact the write-ahead log."""
-        index = get_index()
-        with lock:
-            index.compact()
-            return {"last_seq": index.last_seq, "wal_bytes": index.wal_bytes}
+        service = services["search"]
+        with service.lock:
+            service.index.compact()
+            return CompactResponse(
+                last_seq=service.index.last_seq, wal_bytes=service.index.wal_bytes
+            )
 
     return app

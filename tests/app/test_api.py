@@ -1,24 +1,12 @@
-import json
-from collections.abc import Callable
-from pathlib import Path
-from typing import Any
-
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.courses import parse
 from app.embed import FakeEmbedder
 from app.ingest import ingest
 from app.main import create_app
+from tests.app_helpers import fixture_courses, post_via
 
-FIXTURE = Path(__file__).parent / "fixtures" / "purdue_courses.json"
-COURSES = parse(json.loads(FIXTURE.read_text()))
-
-
-def post_via(client: Any) -> Callable[..., httpx.Response]:
-    post: Callable[..., httpx.Response] = client.post
-    return post
+COURSES = fixture_courses()
 
 
 @pytest.fixture
@@ -110,3 +98,16 @@ def test_snapshot_endpoint_compacts_the_wal(client):
     body = client.post("/api/snapshot").json()
     assert body["wal_bytes"] == 0
     assert client.get("/api/health").json()["courses"] == 13
+
+
+class BrokenEmbedder(FakeEmbedder):
+    def embed(self, texts):
+        raise RuntimeError("embedding provider is down")
+
+
+def test_search_reports_503_when_embeddings_fail(tmp_path):
+    app = create_app(index_dir=tmp_path, embedder=BrokenEmbedder())
+    with TestClient(app) as client:
+        response = client.get("/api/search", params={"q": "biology"})
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Search is temporarily unavailable."}
