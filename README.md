@@ -2,7 +2,7 @@
 
 A vector database built from scratch in Python, powering a semantic search over Purdue's Spring 2027 courses.
 
-**Live site: [boilervec.dev](https://boilervec.dev)** · Video walkthrough: [Demo](#demo)
+**Live site: [boilervec.dev](https://boilervec.dev)** · Video walkthrough: [Demo](https://youtu.be/YbmY3wv-U_0)
 
 ![BoilerVec search results for "learn how computers talk over networks"](docs/screenshot.jpg)
 
